@@ -87,7 +87,19 @@ class Prefs(context: Context) {
     /** The last key problem (a Cleaner.Reason name), shown on the home screen; null when fine. */
     var keyProblem: String?
         get() = prefs.getString("key_problem", null)
-        set(value) = prefs.edit().putString("key_problem", value).apply()
+        set(value) = prefs.edit().apply {
+            if (value == null) {
+                remove("key_problem")
+                remove("key_problem_notified_at")
+            } else {
+                putString("key_problem", value)
+            }
+        }.apply()
+
+    /** Epoch millis when the user was last alerted about [keyProblem]; 0 when never/cleared. */
+    var keyProblemNotifiedAt: Long
+        get() = prefs.getLong("key_problem_notified_at", 0L)
+        set(value) = prefs.edit().putLong("key_problem_notified_at", value).apply()
 
     /** The one-time "that used the clipboard" notice (PLAN §4.6 step 3). */
     var pasteNoticeShown: Boolean

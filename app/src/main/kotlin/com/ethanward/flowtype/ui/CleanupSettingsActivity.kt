@@ -16,6 +16,7 @@ import com.ethanward.flowtype.cleanup.ApiKeyStore
 import com.ethanward.flowtype.cleanup.Cleaner
 import com.ethanward.flowtype.cleanup.CleanupConfig
 import com.ethanward.flowtype.cleanup.CleanupSetup
+import com.ethanward.flowtype.cleanup.KeyProblemAlert
 import com.ethanward.flowtype.cleanup.ModelList
 import com.ethanward.flowtype.cleanup.Prices
 import com.ethanward.flowtype.cleanup.Protocol
@@ -77,7 +78,7 @@ class CleanupSettingsActivity : AppCompatActivity() {
                         setOnCheckedChangeListener { _, on ->
                             if (on && p.id != preset.id) {
                                 prefs.cleanupProvider = p.id
-                                prefs.keyProblem = null
+                                clearKeyProblem()
                                 recreate()
                             }
                         }
@@ -244,7 +245,7 @@ class CleanupSettingsActivity : AppCompatActivity() {
         }
         keys.save(key)
         keyField.setText("")
-        prefs.keyProblem = null
+        clearKeyProblem()
         showKey()
         test()
     }
@@ -270,7 +271,7 @@ class CleanupSettingsActivity : AppCompatActivity() {
             runOnUiThread {
                 testResult.text = when (result) {
                     is Cleaner.Result.Cleaned -> {
-                        prefs.keyProblem = null
+                        clearKeyProblem()
                         "✓ Working. The answer took ${result.totalMs} ms."
                     }
                     is Cleaner.Result.Fallback -> {
@@ -345,7 +346,7 @@ class CleanupSettingsActivity : AppCompatActivity() {
 
     private fun pickModel(model: String) {
         prefs.setProviderModel(preset.id, model)
-        prefs.keyProblem = null
+        clearKeyProblem()
         showModel()
         showCosts()
     }
@@ -357,12 +358,17 @@ class CleanupSettingsActivity : AppCompatActivity() {
             .setMessage("Flowtype will keep working, without AI cleanup from ${preset.label}.")
             .setPositiveButton("Remove") { _, _ ->
                 keys.remove()
-                prefs.keyProblem = null
+                clearKeyProblem()
                 testResult.text = ""
                 showKey()
             }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    private fun clearKeyProblem() {
+        prefs.keyProblem = null
+        KeyProblemAlert.cancel(this)
     }
 
     private fun open(url: String) = startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))

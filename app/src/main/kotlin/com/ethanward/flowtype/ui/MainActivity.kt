@@ -152,6 +152,9 @@ class MainActivity : AppCompatActivity() {
             if (!getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)) {
                 add("Let Flowtype run in the background, so Samsung doesn't put it to sleep." to ("Allow" to ::askForBattery))
             }
+            if (prefs.cleanupEnabled && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                add("Allow notifications so Flowtype can warn you if your AI key stops working." to ("Allow" to ::askForNotifications))
+            }
         }
 
         val column = status.column
@@ -200,6 +203,8 @@ class MainActivity : AppCompatActivity() {
     private fun openAccessibility() = startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
 
     private fun askForMic() = requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
+
+    private fun askForNotifications() = requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)
 
     /** Battery → Unrestricted, in one system prompt (PLAN §4.8 step 3). */
     @SuppressLint("BatteryLife")

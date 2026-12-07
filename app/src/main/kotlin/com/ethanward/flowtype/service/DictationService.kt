@@ -40,6 +40,7 @@ import com.ethanward.flowtype.audio.Wav
 import com.ethanward.flowtype.cleanup.AppStyle
 import com.ethanward.flowtype.cleanup.Cleaner
 import com.ethanward.flowtype.cleanup.CleanupSetup
+import com.ethanward.flowtype.cleanup.KeyProblemAlert
 import com.ethanward.flowtype.cleanup.TextingStyle
 import com.ethanward.flowtype.cleanup.UsageStore
 import com.ethanward.flowtype.dictionary.Corrections
@@ -625,7 +626,10 @@ class DictationService : AccessibilityService() {
                     "cached" to result.cachedTokens, "input" to result.inputTokens,
                     "charsIn" to local.length, "charsOut" to result.text.length,
                 )
-                if (prefs.keyProblem != null) prefs.keyProblem = null
+                if (prefs.keyProblem != null) {
+                    prefs.keyProblem = null
+                    KeyProblemAlert.cancel(this)
+                }
                 // Pass 2: the model may have re-cased a dictionary word.
                 return texting(pass.apply(result.text).text, style) to "cleaned"
             }
@@ -636,19 +640,21 @@ class DictationService : AccessibilityService() {
                     "charsIn" to local.length,
                 )
                 if (result.reason.keyProblem) {
-                    val first = prefs.keyProblem != result.reason.name
+                    val prev = prefs.keyProblem
+                    val now = System.currentTimeMillis()
+                    val due = KeyProblemAlert.shouldNotify(prev, result.reason.name, prefs.keyProblemNotifiedAt, now)
                     prefs.keyProblem = result.reason.name
-                    if (first) main.post { toast(keyProblemMessage(result.reason, setup.preset.label)) }
+                    if (due) {
+                        prefs.keyProblemNotifiedAt = now
+                        val posted = KeyProblemAlert.show(this, result.reason, setup.preset.label)
+                        if (!posted || prev != result.reason.name) {
+                            main.post { toast(KeyProblemAlert.message(result.reason, setup.preset.label)) }
+                        }
+                    }
                 }
                 return texting(local, style) to result.reason.name
             }
         }
-    }
-
-    private fun keyProblemMessage(reason: Cleaner.Reason, provider: String) = when (reason) {
-        Cleaner.Reason.KEY_REJECTED -> "$provider didn't accept your key, so this was typed without AI cleanup"
-        Cleaner.Reason.NO_CREDIT -> "Your $provider account is out of credit, so this was typed without AI cleanup"
-        else -> "Your key can't use the cleanup model, so this was typed without AI cleanup"
     }
 
     private fun finish(raw: String, typed: String, cleanup: String, startedSession: Int, field: EditorInfo, stoppedAt: Long) {
