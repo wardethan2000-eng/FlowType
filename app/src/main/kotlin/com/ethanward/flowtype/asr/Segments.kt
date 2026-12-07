@@ -98,13 +98,18 @@ data class Piece(val span: Span, val text: String)
 /**
  * Joins pieces decoded one at a time (PLAN §4.3 join rules). Each piece was
  * decoded on its own, so the model may have ended it with a full stop
- * mid-sentence and capitalized the next one.
+ * mid-sentence or omitted one, and capitalized the start of the next piece.
  *
  * - Words repeated across a seam (padding can hear the same word twice) are
  *   dropped from the second piece.
  * - After a short pause (under [shortGap] samples), a trailing full stop is
  *   dropped and the next word lowercased, unless it's "I", an acronym, or one
- *   of [keepCase] (dictionary words).
+ *   of [keepCase] (dictionary words); if there was no sentence-ending mark,
+ *   the next word is still lowercased so it doesn't leave a stray capital.
+ * - After a long pause (at least [shortGap] samples), if the previous piece
+ *   ended in a word and the next starts with an uppercase letter, a period is
+ *   added between them; after mid-sentence punctuation (",;:-–—"), the next
+ *   word is lowercased instead.
  *
  * AI cleanup fixes whatever is left when it's on.
  */
@@ -126,9 +131,21 @@ fun joinPieces(pieces: List<Piece>, keepCase: Set<String> = emptySet(), shortGap
             continue
         }
         val gap = piece.span.start - before.span.end
-        if (gap < shortGap && out.endsWith(".") && !out.endsWith("..")) {
-            out.setLength(out.length - 1)
-            text = InsertionRules.lowercaseFirstWord(text, keepCase)
+        val last = out.last()
+        when {
+            gap < shortGap && last == '.' && !out.endsWith("..") -> {
+                out.setLength(out.length - 1)
+                text = InsertionRules.lowercaseFirstWord(text, keepCase)
+            }
+            gap < shortGap && last !in ".?!" -> {
+                text = InsertionRules.lowercaseFirstWord(text, keepCase)
+            }
+            gap >= shortGap && last.isLetterOrDigit() && text.first().isUpperCase() -> {
+                out.append('.')
+            }
+            gap >= shortGap && last in ",;:-–—" -> {
+                text = InsertionRules.lowercaseFirstWord(text, keepCase)
+            }
         }
         out.append(' ').append(text)
         prev = piece
