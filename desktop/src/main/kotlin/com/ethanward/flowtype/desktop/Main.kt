@@ -5,6 +5,7 @@ import com.ethanward.flowtype.asr.SpokenCommands
 import com.ethanward.flowtype.asr.dropGluedOkay
 import com.ethanward.flowtype.cleanup.Cleaner
 import com.ethanward.flowtype.cleanup.CleanupConfig
+import com.ethanward.flowtype.cleanup.ContextFit
 import com.ethanward.flowtype.cleanup.Protocol
 import com.ethanward.flowtype.cleanup.Providers
 import com.ethanward.flowtype.cleanup.Styles
@@ -40,6 +41,7 @@ fun main(args: Array<String>) {
         Desktop::key,
         Desktop::notify,
         WindowStyle::queryKWin,
+        CursorContext::queryAtSpi,
     )
     val out = runCatching { desktop.run(raw) }.getOrElse {
         Trace.warn("desktop_failed", "error" to it.javaClass.simpleName)
@@ -72,6 +74,8 @@ data class Settings(
     val soundsLike: Boolean = true,
     /** False: the local pass only, no AI call. */
     val cleanup: Boolean = true,
+    /** Read text around the cursor via AT-SPI2 for mid-sentence context, case and spacing. */
+    val context: Boolean = true,
     /** Keep what was heard and typed in ~/.local/state/flowtype/history.jsonl, as the phone does. */
     val history: Boolean = true,
 ) {
@@ -105,6 +109,7 @@ data class Settings(
                 deadlineMs = j.optLong("deadlineMs", d.deadlineMs),
                 soundsLike = j.optBoolean("soundsLike", d.soundsLike),
                 cleanup = j.optBoolean("cleanup", d.cleanup),
+                context = j.optBoolean("context", d.context),
                 history = j.optBoolean("history", d.history),
             )
         }
@@ -119,17 +124,19 @@ class Desktop(
     private val key: (String) -> String?,
     /** Surface key/billing failures to the desktop so cleanup never fails silently. */
     private val notify: (String, String) -> Unit = { _, _ -> },
-    /** Active desktop window for "auto" style detection; null falls back to general. */
+    /** Active desktop window for "auto" style detection and cursor context; null falls back to general. */
     private val activeWindow: () -> ActiveWindow? = { null },
+    /** Text immediately around the cursor in the active window; null when unavailable. */
+    private val cursorContext: (ActiveWindow?) -> CursorSnippet? = { null },
 ) {
     /** After [run]: the text before cleanup, what cleanup did ("cleaned", a fallback reason, "off"), and the style used. */
     var local: String = ""
     var outcome: String = "off"
     var resolvedStyle: String = Styles.GENERAL
 
-    private fun resolveStyle(): String =
+    private fun resolveStyle(window: ActiveWindow?): String =
         if (settings.style.equals(WindowStyle.AUTO, ignoreCase = true)) {
-            WindowStyle.forWindow(activeWindow(), settings.appStyles)
+            WindowStyle.forWindow(window, settings.appStyles)
         } else {
             settings.style
         }
@@ -137,17 +144,30 @@ class Desktop(
     private fun texting(text: String, style: String): String =
         if (style == Styles.MESSAGING && text.isNotBlank()) TextingStyle.byId(settings.textingStyle).apply(text) else text
 
+    private fun fit(text: String, cursor: CursorSnippet?, preserveProperCase: Boolean): String {
+        if (cursor == null || text.isBlank()) return text
+        val keepCase = dictionary.words.toSet() +
+            dictionary.replacements.map { it.to }.filter { it.any(Char::isUpperCase) }
+        return ContextFit.fit(text, cursor.before, cursor.after, keepCase, preserveProperCase)
+    }
+
     fun run(raw: String): String {
         val started = System.nanoTime()
         val pass = DictionaryPass(dictionary, settings.soundsLike)
         val local = pass.apply(SpokenCommands.apply(dropGluedOkay(raw))).text
         this.local = local
         if (local.isBlank()) return pass.expand(local)
-        val style = resolveStyle()
+        val needWindow = settings.style.equals(WindowStyle.AUTO, ignoreCase = true) || settings.context
+        val window = if (needWindow) activeWindow() else null
+        val style = resolveStyle(window)
         resolvedStyle = style
+        val cursor = if (settings.context) cursorContext(window) else null
+        if (cursor != null) {
+            Trace.event("context", "beforeChars" to cursor.before.length, "afterChars" to cursor.after.length)
+        }
         if (!settings.cleanup) {
             outcome = "off"
-            return pass.expand(texting(local, style))
+            return pass.expand(fit(texting(local, style), cursor, preserveProperCase = false))
         }
 
         val preset = Providers.byId(settings.provider)
@@ -156,11 +176,13 @@ class Desktop(
         else CleanupConfig.of(preset, settings.model ?: preset.suggestedModel.orEmpty())
         if (baseUrl == null || config.model.isEmpty()) {
             Trace.event("cleanup", "outcome" to "not_set_up", "provider" to preset.id)
-            return pass.expand(texting(local, style))
+            return pass.expand(fit(texting(local, style), cursor, preserveProperCase = false))
         }
         val words = dictionary.words + dictionary.replacements.map { it.to }.filter { t -> t.any(Char::isUpperCase) }
+        val beforeCursor = cursor?.before?.ifBlank { null }
+        val afterCursor = cursor?.after?.ifBlank { null }
         val result = Cleaner({ key(preset.id) ?: if (preset.keyOptional) "" else null }, null, Providers.provider(preset, baseUrl))
-            .clean(local, style, words, config, settings.deadlineMs, null)
+            .clean(local, style, words, config, settings.deadlineMs, beforeCursor, afterCursor)
         outcome = when (result) {
             is Cleaner.Result.Cleaned -> "cleaned"
             is Cleaner.Result.Fallback -> result.reason.name
@@ -173,7 +195,7 @@ class Desktop(
                     "charsIn" to local.length, "charsOut" to result.text.length,
                 )
                 // Pass 2: the model may have re-cased a dictionary word.
-                texting(pass.apply(result.text).text, style)
+                fit(texting(pass.apply(result.text).text, style), cursor, preserveProperCase = cursor != null)
             }
             is Cleaner.Result.Fallback -> {
                 Trace.event(
@@ -183,7 +205,7 @@ class Desktop(
                 if (result.reason.keyProblem) {
                     notify("Flowtype AI cleanup failed", keyProblemMessage(result.reason, preset.label))
                 }
-                texting(local, style)
+                fit(texting(local, style), cursor, preserveProperCase = false)
             }
         }
         Trace.event("desktop", "style" to style, "ms" to (System.nanoTime() - started) / 1_000_000)

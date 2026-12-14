@@ -93,4 +93,15 @@ class CleanerTest {
         assertEquals(Reason.CLEAN, (Cleaner({ "key" }, provider = fake).clean("I'll send it over tonight.", Styles.MESSAGING, emptyList(), config, 3000) as Cleaner.Result.Fallback).reason)
         assertEquals(0, fake.calls)
     }
+
+    @Test
+    fun midSentenceShortDictationsStillCallTheProvider() {
+        val fake = Fake(listOf("John Smith")) { Streamed.Done(it, 1, 2, null, 0, 0) }
+        val r = Cleaner({ "key" }, provider = fake).clean(
+            "John Smith.", Styles.GENERAL, emptyList(), config, 3000,
+            beforeCursor = "I spoke with ", afterCursor = "about the case.",
+        )
+        assertEquals("John Smith", (r as Cleaner.Result.Cleaned).text)
+        assertEquals(1, fake.calls)
+    }
 }

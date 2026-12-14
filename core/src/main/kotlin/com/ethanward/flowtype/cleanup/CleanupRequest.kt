@@ -47,6 +47,7 @@ object CleanupRequest {
         style: String,
         beforeCursor: String? = null,
         cacheRetention: String? = CACHE_RETENTION,
+        afterCursor: String? = null,
     ): JSONObject = JSONObject().apply {
         put("model", config.model)
         put("instructions", CleanupPrompt.instructions(dictionary))
@@ -55,7 +56,7 @@ object CleanupRequest {
             JSONArray().put(
                 JSONObject()
                     .put("role", "user")
-                    .put("content", CleanupPrompt.userMessage(transcript, style, beforeCursor)),
+                    .put("content", CleanupPrompt.userMessage(transcript, style, beforeCursor, afterCursor)),
             ),
         )
         // Luna takes a temperature only at effort "none"; anything else is a 400.

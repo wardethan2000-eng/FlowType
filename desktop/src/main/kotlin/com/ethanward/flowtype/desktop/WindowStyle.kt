@@ -12,6 +12,7 @@ data class ActiveWindow(
     val resourceClass: String,
     val resourceName: String,
     val caption: String,
+    val pid: Long? = null,
 )
 
 /**
@@ -130,7 +131,7 @@ object WindowStyle {
             script.writeText(
                 """
                 var w = workspace.activeWindow;
-                var p = w ? [w.resourceClass, w.resourceName, w.caption]
+                var p = w ? [w.resourceClass, w.resourceName, w.caption, w.pid]
                     .map(function(s) { return encodeURIComponent(String(s || "")); }).join("\t") : "";
                 callDBus("$bus", "/", "$bus", "Report", p);
                 """.trimIndent(),
@@ -198,6 +199,7 @@ object WindowStyle {
             resourceClass = URLDecoder.decode(parts[0], Charsets.UTF_8),
             resourceName = URLDecoder.decode(parts[1], Charsets.UTF_8),
             caption = URLDecoder.decode(parts[2], Charsets.UTF_8),
+            pid = parts.getOrNull(3)?.let { URLDecoder.decode(it, Charsets.UTF_8).toLongOrNull() }?.takeIf { it > 0 },
         )
     }
 

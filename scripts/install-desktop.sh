@@ -17,8 +17,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 JAR="$ROOT/out/flowtype-clean.jar"
 [ -f "$JAR" ] || { echo "no $JAR: run scripts/remote-build.sh desktop first" >&2; exit 1; }
-mkdir -p ~/.local/share/flowtype ~/.local/bin
+mkdir -p ~/.local/share/flowtype ~/.local/bin ~/.config/systemd/user
 install -m 644 "$JAR" ~/.local/share/flowtype/flowtype-clean.jar
+install -m 755 "$ROOT/desktop/flowtype-focusd" ~/.local/bin/flowtype-focusd
+install -m 755 "$ROOT/scripts/sync-dictionary.sh" ~/.local/bin/flowtype-sync-dictionary
 rm -f ~/.cache/flowtype/cds.jsa   # built from the old jar; the first run makes a new one
 cat > ~/.local/bin/flowtype-clean <<'SH'
 #!/bin/sh
@@ -32,4 +34,22 @@ exec java -Xlog:cds=off -Xlog:cds+dynamic=off -XX:+AutoCreateSharedArchive -XX:S
   -jar "$HOME/.local/share/flowtype/flowtype-clean.jar" "$@"
 SH
 chmod 755 ~/.local/bin/flowtype-clean
-echo "installed: ~/.local/bin/flowtype-clean"
+cat > ~/.config/systemd/user/flowtype-focusd.service <<'UNIT'
+[Unit]
+Description=FlowType AT-SPI2 focus tracker (mid-sentence cursor context)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/flowtype-focusd
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target
+UNIT
+systemctl --user daemon-reload
+systemctl --user enable --now flowtype-focusd.service
+systemctl --user restart flowtype-focusd.service
+echo "installed: ~/.local/bin/flowtype-clean and flowtype-focusd.service"

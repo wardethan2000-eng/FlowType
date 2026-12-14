@@ -45,6 +45,7 @@ class OpenAiResponses : CleanupProvider {
         val body = CleanupRequest.body(
             config, call.transcript, call.dictionary, call.style,
             call.beforeCursor?.takeLast(80)?.ifBlank { null }, retention,
+            call.afterCursor?.take(80)?.ifBlank { null },
         )
         val request = Request.Builder()
             .url(CleanupRequest.URL)

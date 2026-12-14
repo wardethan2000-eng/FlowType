@@ -128,4 +128,27 @@ class DesktopTest {
         assertEquals("email", mail.resolvedStyle)
         assertTrue(server.takeRequest().body.readUtf8().contains("Style: email"))
     }
+
+    @Test
+    fun midSentenceContextFeedsCleanupAndFitsCaseAndSpacing() {
+        // With AI: sends before/after context, keeps proper noun "John", adds leading + trailing space.
+        server.enqueue(sse("John about the hearing"))
+        val d = Desktop(
+            custom(), dict, { null },
+            cursorContext = { CursorSnippet(before = "I spoke with", after = "on Tuesday.") },
+        )
+        assertEquals(" John about the hearing ", d.run("John about the hearing."))
+        val req = JSONObject(server.takeRequest().body.readUtf8())
+        val userContent = req.getJSONArray("messages").getJSONObject(1).getString("content")
+        assertTrue(userContent.contains("<before_cursor>I spoke with</before_cursor>"))
+        assertTrue(userContent.contains("<after_cursor>on Tuesday.</after_cursor>"))
+
+        // Without AI: still lowercases mid-sentence, drops stray period before continuation, adds spaces.
+        val noAi = Settings(cleanup = false)
+        val localOnly = Desktop(
+            noAi, dict, { null },
+            cursorContext = { CursorSnippet(before = "I went to the ", after = "store yesterday.") },
+        )
+        assertEquals("grocery ", localOnly.run("Grocery."))
+    }
 }

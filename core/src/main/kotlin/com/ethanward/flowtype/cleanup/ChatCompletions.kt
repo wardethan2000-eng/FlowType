@@ -118,7 +118,12 @@ class ChatCompletions(baseUrl: String) : CleanupProvider {
                     .put(
                         JSONObject().put("role", "user").put(
                             "content",
-                            CleanupPrompt.userMessage(call.transcript, call.style, call.beforeCursor?.takeLast(80)?.ifBlank { null }),
+                            CleanupPrompt.userMessage(
+                                call.transcript,
+                                call.style,
+                                call.beforeCursor?.takeLast(80)?.ifBlank { null },
+                                call.afterCursor?.take(80)?.ifBlank { null },
+                            ),
                         ),
                     ),
             )

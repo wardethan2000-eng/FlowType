@@ -40,6 +40,8 @@ class WindowStyleTest {
     fun encodedPayloadDecodesUnicodeAndTabs() {
         val w = WindowStyle.parsePayload("org.kde.konsole\tkonsole\t~%20%3A%20agy%20%E2%80%94%20Konsole")
         assertEquals(ActiveWindow("org.kde.konsole", "konsole", "~ : agy — Konsole"), w)
+        val withPid = WindowStyle.parsePayload("google-chrome\tchrome\tClio%20Manage\t9058")
+        assertEquals(ActiveWindow("google-chrome", "chrome", "Clio Manage", 9058L), withPid)
         assertNull(WindowStyle.parsePayload(""))
         assertNull(WindowStyle.parsePayload(null))
     }
