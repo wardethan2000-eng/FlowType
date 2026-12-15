@@ -34,10 +34,12 @@ class CleanupPromptTest {
     }
 
     @Test
-    fun textBeforeCursorGoesBeforeTheTranscript() {
-        val m = CleanupPrompt.userMessage("and then", "email", "We met on Monday")
-        assertTrue(m.indexOf("<before_cursor>We met on Monday</before_cursor>") < m.indexOf("<transcript>"))
+    fun textBeforeAndAfterCursorGoBeforeTheTranscript() {
+        val m = CleanupPrompt.userMessage("and then", "email", "We met on Monday", "at the office.")
+        assertTrue(m.indexOf("<before_cursor>We met on Monday</before_cursor>") < m.indexOf("<after_cursor>at the office.</after_cursor>"))
+        assertTrue(m.indexOf("<after_cursor>at the office.</after_cursor>") < m.indexOf("<transcript>"))
         assertFalse(CleanupPrompt.userMessage("x", "email", "").contains("before_cursor"))
+        assertFalse(CleanupPrompt.userMessage("x", "email", "hi", "").contains("after_cursor"))
     }
 
     @Test

@@ -30,6 +30,8 @@ data class CleanupCall(
     val style: String,
     /** The last ~80 characters before the cursor, or null. */
     val beforeCursor: String?,
+    /** The first ~80 characters after the cursor, or null. */
+    val afterCursor: String? = null,
 )
 
 /**

@@ -35,7 +35,7 @@ object AlreadyClean {
     /** True when [text] can be typed as it is in a field of this [style]. */
     fun check(text: String, style: String): Boolean {
         // Search wants no final punctuation and no capital: the model's job.
-        if (style == AppStyle.SEARCH) return false
+        if (style == Styles.SEARCH) return false
         val words = Guards.words(text)
         if (words.isEmpty() || words.size > MAX_WORDS) return false
         if (text.any { it.isDigit() }) return false

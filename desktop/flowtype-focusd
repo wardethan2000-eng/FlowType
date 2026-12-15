@@ -1,0 +1,514 @@
+#!/usr/bin/env python3
+"""
+flowtype-focusd: lightweight AT-SPI2 focus tracker for FlowType on Linux.
+
+Listens for focus and caret-move events on the AT-SPI2 accessibility bus so
+flowtype-clean can read text around the cursor in ~3 ms without walking huge
+browser DOM trees (like Chrome / Clio Manage).
+
+Privacy:
+- Never stores or logs any text from any window. Only tracks (bus_name, path)
+  of the focused accessible in RAM and reads a short snippet transiently on
+  request.
+- Always refuses password fields (and any child of a password field).
+- Only serves requests over a user-private Unix socket (0600) in
+  $XDG_RUNTIME_DIR/flowtype/focus.sock.
+"""
+
+import collections
+import json
+import os
+import signal
+import socket
+import sys
+import time
+
+from gi.repository import Gio, GLib
+
+# AT-SPI2 Role / State constants (stable ABI in at-spi2-core).
+ROLE_COMBO_BOX = 11
+ROLE_DIALOG = 16
+ROLE_FRAME = 23
+ROLE_PASSWORD_TEXT = 40
+ROLE_SPIN_BUTTON = 52
+ROLE_TERMINAL = 60
+ROLE_TEXT = 61
+ROLE_ENTRY = 79
+ROLE_DOCUMENT_WEB = 95
+
+INPUT_ROLES = {ROLE_ENTRY, ROLE_TEXT, ROLE_COMBO_BOX, ROLE_SPIN_BUTTON}
+
+STATE_ACTIVE = 1
+STATE_EDITABLE = 7
+STATE_FOCUSED = 12
+STATE_READ_ONLY = 43
+
+DBUS_TIMEOUT_MS = 150
+TERMINAL_CARET_WINDOW_S = 15.0
+TERMINAL_ACTIVE_WINDOW_S = 30.0
+
+
+def log(msg: str) -> None:
+    sys.stderr.write(f"flowtype-focusd {msg}\n")
+    sys.stderr.flush()
+
+
+def has_state(states, bit: int) -> bool:
+    idx = bit // 32
+    return idx < len(states) and bool(states[idx] & (1 << (bit % 32)))
+
+
+class FocusTracker:
+    def __init__(self, a11y: Gio.DBusConnection):
+        self.a11y = a11y
+        self.pid_cache: dict[str, int] = {}
+        # Per-PID last focus and last caret targets: (sender, path, ts)
+        self.last_focus: dict[int, tuple[str, str, float]] = {}
+        self.last_caret: dict[int, tuple[str, str, int, float]] = {}
+        # Recent (ts, caret_offset) per (sender, path) to verify a terminal cursor is actually moving.
+        self.caret_history: dict[tuple[str, str], collections.deque] = {}
+        self.latest_pid: int | None = None
+
+    def pid_for(self, sender: str) -> int | None:
+        if sender in self.pid_cache:
+            return self.pid_cache[sender]
+        try:
+            res = self.a11y.call_sync(
+                "org.freedesktop.DBus",
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "GetConnectionUnixProcessID",
+                GLib.Variant("(s)", (sender,)),
+                GLib.VariantType("(u)"),
+                Gio.DBusCallFlags.NONE,
+                DBUS_TIMEOUT_MS,
+                None,
+            )
+            pid = int(res.unpack()[0])
+            self.pid_cache[sender] = pid
+            return pid
+        except Exception:
+            return None
+
+    def on_name_owner_changed(self, _conn, _sender, _path, _iface, _signal, params):
+        try:
+            name, _old, new = params.unpack()
+            if not new and name in self.pid_cache:
+                pid = self.pid_cache.pop(name, None)
+                if pid is not None:
+                    f = self.last_focus.get(pid)
+                    if f and f[0] == name:
+                        self.last_focus.pop(pid, None)
+                    c = self.last_caret.get(pid)
+                    if c and c[0] == name:
+                        self.last_caret.pop(pid, None)
+                stale = [k for k in self.caret_history if k[0] == name]
+                for k in stale:
+                    self.caret_history.pop(k, None)
+        except Exception:
+            pass
+
+    def on_state_changed(self, _conn, sender, path, _iface, _signal, params):
+        try:
+            detail = params.get_child_value(0).get_string()
+            if detail != "focused":
+                return
+            detail1 = params.get_child_value(1).get_int32()
+            if detail1 != 1:
+                return
+            pid = self.pid_for(sender)
+            if pid is None:
+                return
+            now = time.monotonic()
+            self.last_focus[pid] = (sender, path, now)
+            self.latest_pid = pid
+        except Exception:
+            pass
+
+    def on_text_caret_moved(self, _conn, sender, path, _iface, _signal, params):
+        try:
+            offset = params.get_child_value(1).get_int32()
+            pid = self.pid_for(sender)
+            if pid is None:
+                return
+            now = time.monotonic()
+            self.last_caret[pid] = (sender, path, offset, now)
+            self.latest_pid = pid
+            key = (sender, path)
+            hist = self.caret_history.get(key)
+            if hist is None:
+                hist = collections.deque(maxlen=8)
+                self.caret_history[key] = hist
+            hist.append((now, offset))
+        except Exception:
+            pass
+
+    def call(self, sender: str, path: str, iface: str, method: str, args=None, reply_type=None):
+        return self.a11y.call_sync(
+            sender,
+            path,
+            iface,
+            method,
+            args,
+            GLib.VariantType(reply_type) if reply_type else None,
+            Gio.DBusCallFlags.NONE,
+            DBUS_TIMEOUT_MS,
+            None,
+        )
+
+    def get_prop(self, sender: str, path: str, iface: str, prop: str):
+        res = self.call(
+            sender,
+            path,
+            "org.freedesktop.DBus.Properties",
+            "Get",
+            GLib.Variant("(ss)", (iface, prop)),
+            "(v)",
+        )
+        return res.unpack()[0]
+
+    def get_role(self, sender: str, path: str) -> int | None:
+        try:
+            return int(self.call(sender, path, "org.a11y.atspi.Accessible", "GetRole", None, "(u)").unpack()[0])
+        except Exception:
+            return None
+
+    def get_states(self, sender: str, path: str) -> list[int]:
+        try:
+            return list(self.call(sender, path, "org.a11y.atspi.Accessible", "GetState", None, "(au)").unpack()[0])
+        except Exception:
+            return []
+
+    def get_parent(self, sender: str, path: str) -> tuple[str, str] | None:
+        try:
+            pbus, ppath = self.get_prop(sender, path, "org.a11y.atspi.Accessible", "Parent")
+            if not pbus or not ppath or ppath == "/org/a11y/atspi/null":
+                return None
+            return (pbus, ppath)
+        except Exception:
+            return None
+
+    def is_password(self, sender: str, path: str) -> bool:
+        cur = (sender, path)
+        for _ in range(4):
+            role = self.get_role(cur[0], cur[1])
+            if role == ROLE_PASSWORD_TEXT:
+                return True
+            cur = self.get_parent(cur[0], cur[1])
+            if cur is None:
+                break
+        return False
+
+    def is_editable(self, sender: str, path: str) -> tuple[bool, list[int]]:
+        first_states: list[int] = []
+        cur = (sender, path)
+        for step in range(10):
+            states = self.get_states(cur[0], cur[1])
+            if step == 0:
+                first_states = states
+            if has_state(states, STATE_EDITABLE):
+                return True, first_states
+            role = self.get_role(cur[0], cur[1])
+            if role in INPUT_ROLES:
+                return True, first_states
+            if role in (ROLE_DOCUMENT_WEB, ROLE_FRAME, ROLE_DIALOG):
+                break
+            cur = self.get_parent(cur[0], cur[1])
+            if cur is None:
+                break
+        return False, first_states
+
+    def get_caret_and_count(self, sender: str, path: str) -> tuple[int, int] | None:
+        try:
+            caret = int(self.get_prop(sender, path, "org.a11y.atspi.Text", "CaretOffset"))
+            cc = int(self.get_prop(sender, path, "org.a11y.atspi.Text", "CharacterCount"))
+            return (caret, cc)
+        except Exception:
+            return None
+
+    def descend_to_caret(self, sender: str, path: str, depth: int = 0) -> tuple[str, str]:
+        if depth >= 4:
+            return (sender, path)
+        try:
+            children = self.call(sender, path, "org.a11y.atspi.Accessible", "GetChildren", None, "(a(so))").unpack()[0]
+        except Exception:
+            return (sender, path)
+        for cbus, cpath in children[:20]:
+            info = self.get_caret_and_count(cbus, cpath)
+            if info is not None and info[0] >= 0:
+                return self.descend_to_caret(cbus, cpath, depth + 1)
+            deeper = self.descend_to_caret(cbus, cpath, depth + 1)
+            if deeper != (cbus, cpath):
+                dinfo = self.get_caret_and_count(deeper[0], deeper[1])
+                if dinfo is not None and dinfo[0] >= 0:
+                    return deeper
+        return (sender, path)
+
+    def get_text(self, sender: str, path: str, start: int, end: int) -> str:
+        if end <= start:
+            return ""
+        try:
+            return self.call(
+                sender, path, "org.a11y.atspi.Text", "GetText",
+                GLib.Variant("(ii)", (start, end)), "(s)"
+            ).unpack()[0] or ""
+        except Exception:
+            return ""
+
+    def expand_embedded(self, sender: str, path: str, start: int, end: int, depth: int = 0) -> str:
+        txt = self.get_text(sender, path, start, end)
+        if "\ufffc" not in txt or depth >= 2:
+            return txt.replace("\ufffc", "")
+        out = []
+        for idx, ch in enumerate(txt):
+            if ch != "\ufffc":
+                out.append(ch)
+                continue
+            try:
+                li = int(self.call(
+                    sender, path, "org.a11y.atspi.Hypertext", "GetLinkIndex",
+                    GLib.Variant("(i)", (start + idx,)), "(i)"
+                ).unpack()[0])
+                if li < 0:
+                    continue
+                lbus, lpath = self.call(
+                    sender, path, "org.a11y.atspi.Hypertext", "GetLink",
+                    GLib.Variant("(i)", (li,)), "((so))"
+                ).unpack()[0]
+                if not lbus or not lpath or lpath == "/org/a11y/atspi/null":
+                    continue
+                cbus, cpath = self.call(
+                    lbus, lpath, "org.a11y.atspi.Hyperlink", "GetObject",
+                    GLib.Variant("(i)", (0,)), "((so))"
+                ).unpack()[0]
+                if not cbus or not cpath or cpath == "/org/a11y/atspi/null":
+                    continue
+                cinfo = self.get_caret_and_count(cbus, cpath)
+                if cinfo is not None and cinfo[1] > 0:
+                    out.append(self.expand_embedded(cbus, cpath, 0, min(cinfo[1], 120), depth + 1))
+            except Exception:
+                pass
+        return "".join(out)
+
+    def terminal_cursor_active(self, sender: str, path: str, now: float) -> bool:
+        hist = self.caret_history.get((sender, path))
+        if not hist:
+            return False
+        recent = [(ts, off) for ts, off in hist if now - ts <= TERMINAL_ACTIVE_WINDOW_S]
+        if not recent:
+            return False
+        if now - recent[-1][0] > TERMINAL_CARET_WINDOW_S:
+            return False
+        distinct_offsets = {off for _, off in recent}
+        return len(distinct_offsets) >= 2
+
+    def read_target(
+        self, sender: str, path: str, is_caret_target: bool, event_caret: int | None, allow_shell: bool, now: float
+    ) -> tuple[dict | None, str]:
+        if self.is_password(sender, path):
+            return None, "password"
+        role = self.get_role(sender, path)
+        if role is None:
+            return None, "dead"
+        terminal = (role == ROLE_TERMINAL)
+        if terminal:
+            # Only read a terminal when the caller verified it's a plain shell tab
+            # (bash/zsh/fish) and the real terminal cursor is actively moving.
+            if not allow_shell:
+                return None, "terminal_skipped"
+            if not is_caret_target or not self.terminal_cursor_active(sender, path, now):
+                return None, "terminal_inactive"
+        else:
+            info = self.get_caret_and_count(sender, path)
+            if info is None or (info[0] < 0 and event_caret is None):
+                # Focus may sit on a contenteditable container while a child paragraph holds the caret.
+                sender, path = self.descend_to_caret(sender, path)
+                if self.is_password(sender, path):
+                    return None, "password"
+                role = self.get_role(sender, path)
+            editable, states = self.is_editable(sender, path)
+            if not editable:
+                return None, f"not_editable(role={role},states={states})"
+
+        info = self.get_caret_and_count(sender, path)
+        if info is None:
+            return None, f"no_text(role={role})"
+        caret, cc = info
+        if caret < 0 and event_caret is not None and 0 <= event_caret <= cc:
+            caret = event_caret
+        if caret < 0 or caret > cc:
+            return None, f"bad_caret({caret}/{cc},role={role})"
+
+        before_end = caret
+        after_start = caret
+        try:
+            nsel = int(self.call(sender, path, "org.a11y.atspi.Text", "GetNSelections", None, "(i)").unpack()[0])
+            if nsel > 0:
+                s0, s1 = self.call(
+                    sender, path, "org.a11y.atspi.Text", "GetSelection",
+                    GLib.Variant("(i)", (0,)), "(ii)"
+                ).unpack()
+                if 0 <= s0 < s1 <= cc:
+                    before_end = s0
+                    after_start = s1
+        except Exception:
+            pass
+
+        win_before = 600 if terminal else 160
+        win_after = 160 if terminal else 120
+        b0 = max(0, before_end - win_before)
+        a1 = min(cc, after_start + win_after)
+        if terminal:
+            before = self.get_text(sender, path, b0, before_end)
+            after = self.get_text(sender, path, after_start, a1)
+        else:
+            before = self.expand_embedded(sender, path, b0, before_end)
+            after = self.expand_embedded(sender, path, after_start, a1)
+        return {"terminal": terminal, "before": before, "after": after}, f"ok(role={role})"
+
+    def query(self, requested_pid: int | None, allow_shell: bool = False) -> dict | None:
+        t0 = time.monotonic()
+        now = t0
+        pid = requested_pid if requested_pid is not None else self.latest_pid
+        if pid is None:
+            log(f"query pid={requested_pid} result=no_pid")
+            return None
+
+        c = self.last_caret.get(pid)
+        f = self.last_focus.get(pid)
+        candidates: list[tuple[str, str, bool, int | None, float]] = []
+        if c is not None:
+            candidates.append((c[0], c[1], True, c[2], c[3]))
+        if f is not None:
+            # Avoid duplicate (sender, path) while preferring caret flag if same node.
+            if c is None or (f[0], f[1]) != (c[0], c[1]):
+                candidates.append((f[0], f[1], False, None, f[2]))
+
+        # Prefer the most recent event; if caret and focus are within 150ms, prefer caret (more specific).
+        candidates.sort(key=lambda item: (item[4] + (0.15 if item[2] else 0.0)), reverse=True)
+        newest_ts = candidates[0][4] if candidates else 0.0
+
+        reasons = []
+        for idx, (sender, path, is_caret, ev_caret, ts) in enumerate(candidates):
+            # Never fall back to a stale target if focus clearly moved elsewhere.
+            if idx > 0 and newest_ts - ts > 0.5:
+                break
+            result, reason = self.read_target(sender, path, is_caret, ev_caret, allow_shell, now)
+            reasons.append(reason)
+            if reason == "password":
+                log(f"query pid={pid} result=password ms={(time.monotonic()-t0)*1000:.1f}")
+                return None
+            if result is not None:
+                dt = (time.monotonic() - t0) * 1000
+                log(
+                    f"query pid={pid} result={reason} terminal={result['terminal']} "
+                    f"beforeChars={len(result['before'])} afterChars={len(result['after'])} ms={dt:.1f}"
+                )
+                return result
+
+        dt = (time.monotonic() - t0) * 1000
+        log(f"query pid={pid} result=miss({','.join(reasons) or 'none'}) ms={dt:.1f}")
+        return None
+
+
+def connect_a11y() -> Gio.DBusConnection:
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    addr = bus.call_sync(
+        "org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus", "GetAddress",
+        None, GLib.VariantType("(s)"), Gio.DBusCallFlags.NONE, 2000, None
+    ).unpack()[0]
+    a11y = Gio.DBusConnection.new_for_address_sync(
+        addr,
+        Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
+        None, None
+    )
+    for event_name in ("object:state-changed:focused", "object:text-caret-moved"):
+        a11y.call_sync(
+            "org.a11y.atspi.Registry", "/org/a11y/atspi/registry",
+            "org.a11y.atspi.Registry", "RegisterEvent",
+            GLib.Variant("(s)", (event_name,)),
+            None, Gio.DBusCallFlags.NONE, 2000, None
+        )
+    return a11y
+
+
+def main() -> int:
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    sock_dir = os.path.join(runtime, "flowtype")
+    os.makedirs(sock_dir, mode=0o700, exist_ok=True)
+    os.chmod(sock_dir, 0o700)
+    sock_path = os.path.join(sock_dir, "focus.sock")
+    try:
+        os.unlink(sock_path)
+    except FileNotFoundError:
+        pass
+
+    a11y = connect_a11y()
+    tracker = FocusTracker(a11y)
+
+    a11y.signal_subscribe(
+        None, "org.a11y.atspi.Event.Object", "StateChanged",
+        None, None, Gio.DBusSignalFlags.NONE, tracker.on_state_changed
+    )
+    a11y.signal_subscribe(
+        None, "org.a11y.atspi.Event.Object", "TextCaretMoved",
+        None, None, Gio.DBusSignalFlags.NONE, tracker.on_text_caret_moved
+    )
+    a11y.signal_subscribe(
+        "org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged",
+        "/org/freedesktop/DBus", None, Gio.DBusSignalFlags.NONE, tracker.on_name_owner_changed
+    )
+
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(sock_path)
+    os.chmod(sock_path, 0o600)
+    srv.listen(8)
+    srv.setblocking(False)
+
+    loop = GLib.MainLoop()
+
+    def on_client(_source, _cond):
+        try:
+            conn, _ = srv.accept()
+        except OSError:
+            return True
+        try:
+            conn.settimeout(0.2)
+            req = conn.recv(128).decode("utf-8", errors="ignore").strip()
+            parts = req.split()
+            pid = int(parts[0]) if parts and parts[0].isdigit() else None
+            allow_shell = "shell" in parts
+            res = tracker.query(pid, allow_shell=allow_shell)
+            payload = (json.dumps(res, ensure_ascii=True) + "\n") if res is not None else "\n"
+            conn.sendall(payload.encode("utf-8"))
+        except Exception:
+            pass
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+        return True
+
+    GLib.io_add_watch(srv.fileno(), GLib.IO_IN, on_client)
+
+    def stop(*_args):
+        loop.quit()
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+
+    log(f"listening on {sock_path}")
+    try:
+        loop.run()
+    finally:
+        srv.close()
+        try:
+            os.unlink(sock_path)
+        except FileNotFoundError:
+            pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

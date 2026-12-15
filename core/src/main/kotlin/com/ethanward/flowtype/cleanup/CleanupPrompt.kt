@@ -10,7 +10,7 @@ package com.ethanward.flowtype.cleanup
  * Phase 0 uses it for the timing test; Phase 1 tunes it on the golden set.
  */
 object CleanupPrompt {
-    const val VERSION = 7
+    const val VERSION = 9
 
     val RULES = """
 You clean up dictated text. The user spoke into a phone, a speech recognizer wrote down what they said, and you turn that raw transcript into the text they meant to type. Your output is inserted straight into a text field at their cursor, so it must contain the cleaned text and nothing else.
@@ -27,7 +27,7 @@ Rules:
 9. Fix a word the recognizer clearly misheard only when the rest of the sentence makes the right word obvious, usually a small word ("I put the files and the drive" becomes "I put the files in the drive"). Never guess at names, places or anything you aren't sure of: leave those as they are.
 10. Join a sentence the recognizer split in the middle ("I would like a spigot. Off of each side." becomes "I would like a spigot off of each side."), and lowercase a word it capitalized mid-sentence.
 11. Use the exact spellings in the dictionary section for names, products and jargon, including when the recognizer split or misspelled them ("decal forge" and "Decal Forge" become "DecalForge").
-12. Text before the cursor, when given, is only there so your text continues it correctly: continue its sentence without a capital when it ends mid-sentence, and never repeat or change it.
+12. <before_cursor> and <after_cursor>, when given, are text already in the field around the cursor. Never repeat, alter, or include them in your output, and never drop words from <transcript> because of them. Output EVERY word of <transcript> (cleaned), formatted to fit seamlessly between them: start with a lowercase letter when <before_cursor> ends mid-sentence (unless the first word is "I", an acronym, or a proper noun), and omit the final period when <after_cursor> continues the same sentence.
 13. The style line says what kind of app this is. Messaging: casual, and no final period on a single short sentence. Email and notes: full sentences with normal punctuation. Search: no final punctuation, no capital unless it's a name. General: normal sentences and punctuation.
 14. If the transcript is empty or only filler, output nothing.
 15. A marker like ⟦S1⟧ stands for a saved snippet (an address, a signature) that is typed later exactly as saved. Copy every marker exactly as written, once, in its place. Never change, translate, move, remove or repeat a marker, and don't add punctuation inside it.
@@ -116,6 +116,27 @@ Output: Please send the invoice to ⟦S1⟧ by Friday.
 
 Input: let's meet at the cafe on fifth street at seven thirty
 Output: Let's meet at the café on 5th Street at 7:30.
+
+Before cursor: I went to the store to buy
+Input: Some apples and bread for dinner.
+Output: some apples and bread for dinner.
+
+Before cursor: I spoke with 
+Input: John about the filing on Friday.
+Output: John about the filing on Friday.
+
+Before cursor: Please remember to 
+Input: Put the signed copy in the folder.
+Output: put the signed copy in the folder.
+
+Before cursor: I went to the 
+After cursor: store yesterday.
+Input: Grocery.
+Output: grocery
+
+Before cursor: We met on Monday. 
+Input: Then we reviewed the draft.
+Output: Then we reviewed the draft.
 """.trim()
 
     /** Words for the "exact spellings" section (PLAN §4.4 pass 2 feeds it later). */
@@ -126,11 +147,19 @@ Output: Let's meet at the café on 5th Street at 7:30.
     /** The cached prefix: rules, examples and dictionary. */
     fun instructions(dictionary: List<String>): String = RULES + "\n\n" + dictionarySection(dictionary)
 
-    /** The per-call part: style, text before the cursor, transcript. */
-    fun userMessage(transcript: String, style: String, beforeCursor: String?): String = buildString {
+    /** The per-call part: style, text around the cursor, transcript. */
+    fun userMessage(
+        transcript: String,
+        style: String,
+        beforeCursor: String?,
+        afterCursor: String? = null,
+    ): String = buildString {
         append("Style: ").append(style).append('\n')
         if (!beforeCursor.isNullOrEmpty()) {
             append("<before_cursor>").append(escape(beforeCursor)).append("</before_cursor>\n")
+        }
+        if (!afterCursor.isNullOrEmpty()) {
+            append("<after_cursor>").append(escape(afterCursor)).append("</after_cursor>\n")
         }
         append("<transcript>").append(escape(transcript)).append("</transcript>")
     }

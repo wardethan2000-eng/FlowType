@@ -1,6 +1,7 @@
 package com.ethanward.flowtype.insert
 
 import android.text.InputType
+import com.ethanward.flowtype.cleanup.ContextFit
 
 /** Pure rules around inserting; JVM-tested. */
 object InsertionRules {
@@ -17,12 +18,8 @@ object InsertionRules {
      * A leading space when we'd otherwise glue onto the previous word. Nothing
      * at the start of a field, after whitespace or after an opening bracket.
      */
-    fun withLeadingSpace(text: String, charBefore: Char?): String {
-        if (text.isEmpty() || charBefore == null) return text
-        if (charBefore.isWhitespace() || charBefore in "([{\"'“‘") return text
-        if (text.first().isWhitespace()) return text
-        return " $text"
-    }
+    fun withLeadingSpace(text: String, charBefore: Char?): String =
+        ContextFit.withLeadingSpace(text, charBefore)
 
     /** A field's new text and cursor for ACTION_SET_TEXT. */
     data class Splice(val text: String, val cursor: Int)
@@ -64,27 +61,17 @@ object InsertionRules {
      * in [keepCase]. At the start of a field the text is left as it came (a
      * chat reply may be meant lowercase). With nothing known, it's unchanged.
      */
-    fun fitToContext(text: String, before: CharSequence?, keepCase: Set<String> = emptySet()): String {
-        if (text.isEmpty() || before == null) return text
-        val last = before.lastOrNull { !it.isWhitespace() }
-        val newLine = before.trimEnd(' ', '\t').endsWith('\n')
-        val fitted = when {
-            last == null -> text
-            newLine || last in ".!?" -> text.replaceFirstChar { it.uppercaseChar() }
-            last.isLetterOrDigit() || last in ",;:-–—" -> lowercaseFirstWord(text, keepCase)
-            else -> text
-        }
-        return withLeadingSpace(fitted, before.lastOrNull())
-    }
+    fun fitToContext(
+        text: String,
+        before: CharSequence?,
+        keepCase: Set<String> = emptySet(),
+        after: CharSequence? = null,
+        preserveProperCase: Boolean = false,
+    ): String = ContextFit.fit(text, before, after, keepCase, preserveProperCase)
 
     /** Lowercases the first word unless it must keep its capital. */
-    fun lowercaseFirstWord(text: String, keepCase: Set<String>): String {
-        val word = text.substringBefore(' ').trimEnd { !it.isLetterOrDigit() }
-        val keep = word.isEmpty() || word == "I" || word.startsWith("I'") || word.startsWith("I’") ||
-            (word.length > 1 && word.all { !it.isLetter() || it.isUpperCase() }) ||
-            word.drop(1).any { it.isUpperCase() } || word in keepCase
-        return if (keep) text else text.replaceFirstChar { it.lowercaseChar() }
-    }
+    fun lowercaseFirstWord(text: String, keepCase: Set<String>): String =
+        ContextFit.lowercaseFirstWord(text, keepCase)
 
     fun isPassword(inputType: Int): Boolean {
         val klass = inputType and InputType.TYPE_MASK_CLASS

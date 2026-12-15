@@ -41,9 +41,10 @@ class Inserter(
         val retries: Int,
         val typed: String? = null,
         val before: String? = null,
+        val after: String? = null,
     )
 
-    fun insert(text: String): Result {
+    fun insert(text: String, preserveProperCase: Boolean = false): Result {
         if (text.isBlank()) return Result(Outcome.EMPTY, 0, 0)
         val started = SystemClock.elapsedRealtime()
         val node = focusedField()
@@ -54,14 +55,15 @@ class Inserter(
         // Enough context to see all of our text before the cursor afterwards.
         val context = maxOf(CONTEXT, text.length + 2)
         if (ic != null) {
-            val before = ic.getSurroundingText(context, 0, 0)
-            val beforeCursor = before?.let { textBeforeCursor(it.text, it.selectionStart) }
-            val toInsert = InsertionRules.fitToContext(text, beforeCursor, keepCase)
+            val surrounding = ic.getSurroundingText(context, CONTEXT, 0)
+            val beforeCursor = surrounding?.let { textBeforeCursor(it.text, it.selectionStart) }
+            val afterCursor = surrounding?.let { textAfterCursor(it.text, it.selectionEnd) }
+            val toInsert = InsertionRules.fitToContext(text, beforeCursor, keepCase, afterCursor, preserveProperCase)
             ic.commitText(toInsert, 1, null)
 
             // commitText reports nothing; ask the app what is now before the
             // cursor. Some apps apply the edit a frame later, hence the retries.
-            var afterCursor: CharSequence? = null
+            var afterCommit: CharSequence? = null
             var landed: Boolean? = null
             for (delay in RETRY_DELAYS_MS) {
                 if (delay > 0) {
@@ -69,13 +71,13 @@ class Inserter(
                     retries++
                 }
                 val after = ic.getSurroundingText(context, 0, 0) ?: break
-                afterCursor = textBeforeCursor(after.text, after.selectionStart)
-                landed = InsertionRules.landed(afterCursor, toInsert)
+                afterCommit = textBeforeCursor(after.text, after.selectionStart)
+                landed = InsertionRules.landed(afterCommit, toInsert)
                 if (landed == true) break
             }
             if (landed == true) {
                 return done(Outcome.VERIFIED, started, retries, toInsert.length)
-                    .copy(typed = toInsert, before = beforeCursor?.toString())
+                    .copy(typed = toInsert, before = beforeCursor?.toString(), after = afterCursor?.toString())
             }
 
             // Did the commit do anything at all? Look once more after a pause,
@@ -150,6 +152,9 @@ class Inserter(
 
     private fun textBeforeCursor(text: CharSequence, selectionStart: Int): CharSequence? =
         if (selectionStart in 0..text.length) text.subSequence(0, selectionStart) else null
+
+    private fun textAfterCursor(text: CharSequence, selectionEnd: Int): CharSequence? =
+        if (selectionEnd in 0..text.length) text.subSequence(selectionEnd, text.length) else null
 
     companion object {
         /** Characters read before the cursor for the checks, at least. */

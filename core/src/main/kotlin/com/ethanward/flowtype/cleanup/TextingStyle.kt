@@ -105,7 +105,7 @@ enum class TextingStyle(val id: String, val label: String, val example: String) 
         }
 
         /** Lowercases the first word when it is an everyday one; "I", names and acronyms stay. */
-        private fun lowerStart(sentence: String): String {
+        fun lowerStart(sentence: String): String {
             val at = sentence.indexOfFirst { it.isLetter() }
             if (at < 0 || !sentence[at].isUpperCase()) return sentence
             // Up to the first non-letter, so "That's" and "Let's" count as "that" and "let".

@@ -593,13 +593,17 @@ class DictationService : AccessibilityService() {
                 return@execute
             }
             net.execute {
-                // The ~80 characters before the cursor, so cleanup continues your sentence (PLAN §4.5).
-                val before = runCatching {
-                    inputMethod?.currentInputConnection?.getSurroundingText(CONTEXT_CHARS, 0, 0)?.let {
-                        it.text.subSequence(0, it.selectionStart.coerceIn(0, it.text.length)).toString()
-                    }
+                // The ~80 characters around the cursor, so cleanup fits seamlessly between them (PLAN §4.5).
+                val surrounding = runCatching {
+                    inputMethod?.currentInputConnection?.getSurroundingText(CONTEXT_CHARS, CONTEXT_CHARS, 0)
                 }.getOrNull()
-                val (text, outcome) = cleanup(local, style, pass, dict.words + dict.replacements.map { it.to }.filter { t -> t.any(Char::isUpperCase) }, before)
+                val before = surrounding?.let {
+                    it.text.subSequence(0, it.selectionStart.coerceIn(0, it.text.length)).toString()
+                }
+                val after = surrounding?.let {
+                    it.text.subSequence(it.selectionEnd.coerceIn(0, it.text.length), it.text.length).toString()
+                }
+                val (text, outcome) = cleanup(local, style, pass, dict.words + dict.replacements.map { it.to }.filter { t -> t.any(Char::isUpperCase) }, before, after)
                 main.post { finish(pass.expand(local), pass.expand(text), outcome, startedSession, field, stoppedAt) }
             }
         }
@@ -613,11 +617,18 @@ class DictationService : AccessibilityService() {
         if (style == AppStyle.MESSAGING && text.isNotBlank()) TextingStyle.byId(prefs.textingStyle).apply(text) else text
 
     /** net thread. The cleaned text, or [local] if cleanup fails in any way. */
-    private fun cleanup(local: String, style: String, pass: DictionaryPass, words: List<String>, before: String?): Pair<String, String> {
+    private fun cleanup(
+        local: String,
+        style: String,
+        pass: DictionaryPass,
+        words: List<String>,
+        before: String?,
+        after: String? = null,
+    ): Pair<String, String> {
         val setup = CleanupSetup.current(this, prefs)
         val config = setup.config
         val result = Cleaner({ setup.keyToSend }, usage, setup.provider())
-            .clean(local, style, words, config, prefs.cleanupDeadlineMs, before)
+            .clean(local, style, words, config, prefs.cleanupDeadlineMs, before, after)
         when (result) {
             is Cleaner.Result.Cleaned -> {
                 Trace.event(
@@ -818,12 +829,12 @@ class DictationService : AccessibilityService() {
         val method = inputMethod ?: return setState(MicButton.State.IDLE)
         val keepCase = dictionary.load().words.toSet()
         io.execute {
-            val result = newInserter(method).insert(text)
+            val result = newInserter(method).insert(text, preserveProperCase = cleanup == "cleaned")
             record(result.outcome, text.length, result.checkMs, result.retries)
             remember(result.outcome)
             // Undo cleanup puts back the phone's own text, fitted the same way.
             val original = if (cleanup == "cleaned" && raw != text && result.typed != null) {
-                InsertionRules.fitToContext(raw, result.before, keepCase)
+                InsertionRules.fitToContext(raw, result.before, keepCase, result.after)
             } else null
             main.post {
                 when (result.outcome) {
