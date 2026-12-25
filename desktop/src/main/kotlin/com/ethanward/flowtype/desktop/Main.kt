@@ -70,7 +70,7 @@ data class Settings(
     val textingStyle: String = TextingStyle.DEFAULT.id,
     /** Per-app/tab style overrides (window class/name or browser title substring → style). */
     val appStyles: Map<String, String> = emptyMap(),
-    val deadlineMs: Long = 3000,
+    val deadlineMs: Long = 5000,
     val soundsLike: Boolean = true,
     /** False: the local pass only, no AI call. */
     val cleanup: Boolean = true,

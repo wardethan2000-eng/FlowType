@@ -39,7 +39,7 @@ class DesktopTest {
         val s = Settings.parse(JSONObject())
         assertEquals("anthropic", s.provider)
         assertNull(s.model)
-        assertEquals(3000, s.deadlineMs)
+        assertEquals(5000, s.deadlineMs)
         assertTrue(s.soundsLike)
         assertTrue(s.cleanup)
     }

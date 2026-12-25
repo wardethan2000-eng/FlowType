@@ -9,7 +9,7 @@
 # Voxtype runs it after each dictation; in ~/.config/voxtype/config.toml:
 #   [output.post_process]
 #   command = "/home/<you>/.local/bin/flowtype-clean"   (absolute: the service has no ~/.local/bin on PATH)
-#   timeout_ms = 4500
+#   timeout_ms = 11000
 #
 # The key goes in KDE Wallet, typed by you (it reads from the terminal):
 #   secret-tool store --label='Flowtype (Anthropic)' service flowtype provider anthropic
