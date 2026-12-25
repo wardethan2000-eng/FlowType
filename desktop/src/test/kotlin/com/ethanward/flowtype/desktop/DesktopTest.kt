@@ -108,7 +108,7 @@ class DesktopTest {
     @Test
     fun messagingStyleAppliesTextingPunctuation() {
         val s = custom().copy(style = "messaging", textingStyle = "no_last_period")
-        assertEquals("Running late. See you soon", Desktop(s, dict, { null }).run("Running late. See you soon."))
+        assertEquals("Running late, see you soon", Desktop(s, dict, { null }).run("Running late, see you soon."))
         assertEquals(0, server.requestCount)
         val noAi = Settings(style = "messaging", textingStyle = "no_last_period", cleanup = false)
         assertEquals("Running late. Be there at five", Desktop(noAi, dict, { null }).run("Running late. Be there at five."))
@@ -118,7 +118,7 @@ class DesktopTest {
     fun autoStyleFollowsActiveWindow() {
         val discord = ActiveWindow("discord", "discord", "#general - Discord")
         val d = Desktop(custom(), dict, { null }, activeWindow = { discord })
-        assertEquals("Running late. See you soon", d.run("Running late. See you soon."))
+        assertEquals("Running late, see you soon", d.run("Running late, see you soon."))
         assertEquals("messaging", d.resolvedStyle)
 
         val gmail = ActiveWindow("firefox", "Navigator", "Inbox - Gmail — Mozilla Firefox")

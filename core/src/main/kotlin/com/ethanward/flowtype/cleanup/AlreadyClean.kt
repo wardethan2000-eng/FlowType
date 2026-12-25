@@ -29,8 +29,20 @@ object AlreadyClean {
 
     private val PHRASES = listOf("you know", "sort of", "kind of", "full stop")
 
-    /** What noise is heard as when it makes a sentence of its own ("…done? Okay."). */
+    /** What noise is heard as when it appears as a stray word ("…done? Okay.", "…out, yeah."). */
     private val STRAY = setOf("yeah", "okay", "ok", "oh", "yep")
+
+    /**
+     * True when [text] has an internal sentence break (often a false pause
+     * split in a short dictation) or a stray "yeah"/"okay" after the opening
+     * word, so it should go to AI cleanup rather than skipping via SHORT/CLEAN.
+     */
+    fun needsCheck(text: String): Boolean {
+        val sentences = text.split(Regex("(?<=[.?!])\\s+")).map { Guards.words(it) }.filter { it.isNotEmpty() }
+        if (sentences.size > 1) return true
+        val words = Guards.words(text)
+        return words.size >= 2 && words.drop(1).any { it in STRAY }
+    }
 
     /** True when [text] can be typed as it is in a field of this [style]. */
     fun check(text: String, style: String): Boolean {
@@ -43,14 +55,7 @@ object AlreadyClean {
         val lower = text.lowercase()
         if (PHRASES.any { Regex("\\b$it\\b").containsMatchIn(lower) }) return false
         if (words.zipWithNext().any { (a, b) -> a == b }) return false
-        if (strayEnd(text)) return false
+        if (needsCheck(text)) return false
         return true
-    }
-
-    /** A first or last sentence that is only "Yeah." or "Okay.", beside a real one: maybe noise, the model judges. */
-    private fun strayEnd(text: String): Boolean {
-        val sentences = text.split(Regex("(?<=[.?!])\\s+")).map { Guards.words(it) }.filter { it.isNotEmpty() }
-        if (sentences.size < 2) return false
-        return listOf(sentences.first(), sentences.last()).any { s -> s.all { it in STRAY } }
     }
 }

@@ -21,7 +21,7 @@ data class Span(val start: Int, val end: Int) {
 
 /**
  * Splits a whole recording at pauses with Silero VAD, the way live chunking
- * will while recording (PLAN §4.3: pause > 0.5 s, forced cut at 20 s).
+ * will while recording (PLAN §4.3: pause > 1.0 s, forced cut at 20 s).
  */
 class Segmenter(vadModel: File) {
     private val vad = newVad(vadModel)
@@ -52,13 +52,13 @@ class Segmenter(vadModel: File) {
     companion object {
         const val WINDOW = 512
 
-        /** Silero VAD as dictation uses it: cut at pauses over 0.5 s, force a cut at 20 s. */
+        /** Silero VAD as dictation uses it: cut at pauses over 1.0 s, force a cut at 20 s. */
         fun newVad(model: File) = Vad(
             config = VadModelConfig(
                 sileroVadModelConfig = SileroVadModelConfig(
                     model = model.path,
                     threshold = 0.5f,
-                    minSilenceDuration = 0.5f,
+                    minSilenceDuration = 1.0f,
                     minSpeechDuration = 0.25f,
                     windowSize = WINDOW,
                     maxSpeechDuration = 20f,
@@ -102,18 +102,19 @@ data class Piece(val span: Span, val text: String)
  *
  * - Words repeated across a seam (padding can hear the same word twice) are
  *   dropped from the second piece.
- * - After a short pause (under [shortGap] samples), a trailing full stop is
- *   dropped and the next word lowercased, unless it's "I", an acronym, or one
- *   of [keepCase] (dictionary words); if there was no sentence-ending mark,
- *   the next word is still lowercased so it doesn't leave a stray capital.
- * - After a long pause (at least [shortGap] samples), if the previous piece
- *   ended in a word and the next starts with an uppercase letter, a period is
- *   added between them; after mid-sentence punctuation (",;:-–—"), the next
- *   word is lowercased instead.
+ * - After a thinking pause (under [shortGap] samples), OR when the first piece
+ *   ends in a dangling word ("of", "that", "the", "uh") or the next piece
+ *   begins with a grammatical continuation ("of", "to", "because", "by"), a
+ *   trailing full stop is dropped and the next word lowercased, unless it's
+ *   "I", an acronym, or one of [keepCase] (dictionary words).
+ * - After a long pause (at least [shortGap] samples) with a complete thought,
+ *   if the previous piece ended in a word and the next starts with an uppercase
+ *   letter, a period is added between them; after mid-sentence punctuation
+ *   (",;:-–—"), the next word is lowercased instead.
  *
  * AI cleanup fixes whatever is left when it's on.
  */
-fun joinPieces(pieces: List<Piece>, keepCase: Set<String> = emptySet(), shortGap: Int = 700 * 16): String {
+fun joinPieces(pieces: List<Piece>, keepCase: Set<String> = emptySet(), shortGap: Int = 1500 * 16): String {
     val out = StringBuilder()
     var prev: Piece? = null
     for (piece in pieces) {
@@ -132,18 +133,19 @@ fun joinPieces(pieces: List<Piece>, keepCase: Set<String> = emptySet(), shortGap
         }
         val gap = piece.span.start - before.span.end
         val last = out.last()
+        val continues = gap < shortGap || endsDangling(out) || startsContinuation(text)
         when {
-            gap < shortGap && last == '.' && !out.endsWith("..") -> {
+            continues && last == '.' && !out.endsWith("..") -> {
                 out.setLength(out.length - 1)
                 text = InsertionRules.lowercaseFirstWord(text, keepCase)
             }
-            gap < shortGap && last !in ".?!" -> {
+            continues && last !in ".?!" -> {
                 text = InsertionRules.lowercaseFirstWord(text, keepCase)
             }
-            gap >= shortGap && last.isLetterOrDigit() && text.first().isUpperCase() -> {
+            !continues && last.isLetterOrDigit() && text.first().isUpperCase() -> {
                 out.append('.')
             }
-            gap >= shortGap && last in ",;:-–—" -> {
+            !continues && last in ",;:-–—" -> {
                 text = InsertionRules.lowercaseFirstWord(text, keepCase)
             }
         }
@@ -151,6 +153,94 @@ fun joinPieces(pieces: List<Piece>, keepCase: Set<String> = emptySet(), shortGap
         prev = piece
     }
     return out.toString()
+}
+
+private fun endsDangling(sofar: CharSequence): Boolean {
+    if (sofar.endsWith('?') || sofar.endsWith('!')) return false
+    val lastWord = bare(sofar.toString().trimEnd().substringAfterLast(' '))
+    return lastWord in DANGLING_ENDS
+}
+
+private fun startsContinuation(next: String): Boolean {
+    val words = next.trim().split(Regex("\\s+"))
+    val first = bare(words.firstOrNull().orEmpty())
+    if (first in CONTINUATION_STARTS) return true
+    // Short article fragment ("A model", "An adapter") split off by a pause.
+    return (first == "a" || first == "an") && words.size <= 3
+}
+
+/** Words that rarely end a finished sentence before a pause. */
+private val DANGLING_ENDS = setOf(
+    "a", "an", "the", "of", "to", "for", "in", "on", "at", "by", "with", "from", "about", "into",
+    "through", "during", "before", "after", "under", "over", "between", "without", "that", "this",
+    "these", "those", "my", "your", "our", "their", "his", "her", "its", "and", "but", "or", "nor",
+    "so", "because", "if", "when", "while", "where", "which", "who", "whose", "whom", "than", "as",
+    "is", "are", "was", "were", "be", "been", "being", "have", "has", "had", "will", "would",
+    "could", "should", "can", "may", "might", "must", "uh", "um", "er", "ah",
+)
+
+/** Words that almost always continue the preceding clause when split by a pause. */
+private val CONTINUATION_STARTS = setOf(
+    "of", "to", "for", "by", "with", "from", "into", "onto", "than", "because",
+    "or", "nor", "which", "whom", "whose", "whereas", "although", "though", "unless", "until", "whether",
+)
+
+/**
+ * Joins pieces for AI cleanup: drops repeated seam words and removes every
+ * chunk-boundary period regardless of pause length (even a 5–10 s thinking
+ * pause), keeping `?`, `!`, and `..`. Live chunking decodes each piece in
+ * isolation so Parakeet ends almost every pause with a period; stripping those
+ * untrusted boundary periods lets the AI punctuate purely from grammar and
+ * meaning — joining mid-sentence pauses seamlessly while still splitting real
+ * sentences.
+ */
+fun joinPiecesForCleanup(pieces: List<Piece>, keepCase: Set<String> = emptySet()): String {
+    val out = StringBuilder()
+    var prev: Piece? = null
+    for (piece in pieces) {
+        var text = piece.text.trim()
+        if (text.isEmpty()) continue
+        if (prev == null || out.isEmpty()) {
+            out.append(text)
+            prev = piece
+            continue
+        }
+        text = dropRepeatedWords(out, text)
+        if (text.isEmpty()) {
+            prev = piece
+            continue
+        }
+        val last = out.last()
+        when {
+            last == '.' && !out.endsWith("..") -> {
+                out.setLength(out.length - 1)
+                text = InsertionRules.lowercaseFirstWord(text, keepCase)
+            }
+            last !in ".?!" -> {
+                text = InsertionRules.lowercaseFirstWord(text, keepCase)
+            }
+        }
+        out.append(' ').append(text)
+        prev = piece
+    }
+    return out.toString()
+}
+
+/**
+ * Drops a middle piece that is only a filler word ("Okay.", "Yeah.", "Mm-hmm.")
+ * isolated between pauses on both sides: breathing, throat clearing, or phone
+ * handling noise during a long mid-sentence thinking pause.
+ */
+fun dropMiddleFillers(pieces: List<Piece>, minGap: Int = 300 * 16): List<Piece> {
+    if (pieces.size < 3) return pieces
+    return pieces.filterIndexed { i, p ->
+        if (i == 0 || i == pieces.lastIndex) return@filterIndexed true
+        val gapBefore = p.span.start - pieces[i - 1].span.end
+        val gapAfter = pieces[i + 1].span.start - p.span.end
+        if (gapBefore < minGap || gapAfter < minGap) return@filterIndexed true
+        val words = p.text.split(' ').map(::bare).filter { it.isNotEmpty() }
+        words.isEmpty() || !words.all { it in FILLERS }
+    }
 }
 
 /**
@@ -181,7 +271,7 @@ fun dropTrailingFiller(
 
 /** What Parakeet makes of handling noise, as [bare] words. */
 private val FILLERS = setOf(
-    "yeah", "mm-hmm", "mhm", "mm", "mmm", "hmm", "hm", "uh-huh", "uh", "um", "ah", "oh",
+    "yeah", "okay", "ok", "mm-hmm", "mhm", "mm", "mmm", "hmm", "hm", "uh-huh", "uh", "um", "ah", "oh",
 )
 
 /** Plain join, for comparing against the rules. */

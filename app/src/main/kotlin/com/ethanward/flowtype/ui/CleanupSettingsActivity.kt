@@ -292,7 +292,7 @@ class CleanupSettingsActivity : AppCompatActivity() {
         Cleaner.Reason.OFFLINE -> if (preset.baseUrl == null) "✗ Can't reach your server. Is it running, and on the same Wi-Fi?" else "✗ No internet."
         Cleaner.Reason.DEADLINE -> "✗ No answer within 15 seconds."
         Cleaner.Reason.RATE_LIMITED -> "✗ Too many requests right now. Try again in a minute."
-        Cleaner.Reason.TOO_LONG, Cleaner.Reason.TOO_SHORT, Cleaner.Reason.ASSISTANT, Cleaner.Reason.EMPTY ->
+        Cleaner.Reason.TOO_LONG, Cleaner.Reason.TOO_SHORT, Cleaner.Reason.REORDERED, Cleaner.Reason.ASSISTANT, Cleaner.Reason.EMPTY ->
             "✓ The key works (the test answer was a bit odd, which is fine)."
         else -> "✗ ${preset.label} returned an error" + (if (http > 0) " (HTTP $http)." else ".")
     }

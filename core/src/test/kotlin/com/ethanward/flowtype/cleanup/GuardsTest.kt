@@ -81,4 +81,41 @@ class GuardsTest {
         assertEquals(Verdict.SNIPPETS, Guards.check("send it to ⟦S1⟧ by friday", "Send it to my address by Friday."))
         assertEquals(Verdict.OK, Guards.check("send it to ⟦S1⟧ by friday", "Send it to ⟦S1⟧ by Friday."))
     }
+
+    @Test
+    fun invertedOrReorderedSentencesAreRejected() {
+        assertEquals(
+            Verdict.REORDERED,
+            Guards.check(
+                "Under the new policy, there is no fee. If you cancel within ten days exactly.",
+                "If you cancel within ten days exactly, there is no fee.",
+            ),
+        )
+        assertEquals(
+            Verdict.REORDERED,
+            Guards.check(
+                "I will call you right after I land at the airport.",
+                "After I land at the airport, I will call you right.",
+            ),
+        )
+        // Normal joining without reordering passes.
+        assertEquals(
+            Verdict.OK,
+            Guards.check(
+                "Under the new policy, there is no fee. If you cancel within ten days exactly.",
+                "Under the new policy, there is no fee if you cancel within ten days exactly.",
+            ),
+        )
+    }
+
+    @Test
+    fun ramblingRestartMayShrinkFurther() {
+        assertEquals(
+            Verdict.OK,
+            Guards.check(
+                "I was thinking we could meet on Tuesday afternoon at the cafe, actually never mind, let's do Thursday morning.",
+                "Let's do Thursday morning.",
+            ),
+        )
+    }
 }

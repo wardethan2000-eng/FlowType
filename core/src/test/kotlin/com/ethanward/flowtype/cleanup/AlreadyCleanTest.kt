@@ -30,12 +30,16 @@ class AlreadyCleanTest {
     }
 
     @Test
-    fun aStrayYeahOrOkayBesideASentenceGoesToTheModel() {
+    fun aStrayYeahOrOkayOrMidSentenceBreakGoesToTheModel() {
         // History, 2026-09-29: "Okay." on the end of a question skipped cleanup.
         assertFalse(AlreadyClean.check("Would that work for you on Friday? Okay.", Styles.MESSAGING))
         assertFalse(AlreadyClean.check("Yeah. I'm leaving now.", Styles.MESSAGING))
         assertFalse(AlreadyClean.check("Mm-hmm, see you there.", Styles.MESSAGING))
-        // Said as part of the sentence: typed as it is.
+        // Mid-sentence pause split or trailing/mid stray "yeah"/"okay" must go to cleanup.
+        assertFalse(AlreadyClean.check("Trying a new way. Of packing it.", Styles.MESSAGING))
+        assertFalse(AlreadyClean.check("Call me when you head out, yeah.", Styles.MESSAGING))
+        assertFalse(AlreadyClean.check("We went there, okay, and left.", Styles.MESSAGING))
+        // Said as part of the opening: typed as it is.
         assertTrue(AlreadyClean.check("Okay, see you there.", Styles.MESSAGING))
         assertTrue(AlreadyClean.check("Oh well, we tried.", Styles.MESSAGING))
     }

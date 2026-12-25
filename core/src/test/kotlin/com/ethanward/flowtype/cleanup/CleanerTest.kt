@@ -104,4 +104,39 @@ class CleanerTest {
         assertEquals("John Smith", (r as Cleaner.Result.Cleaned).text)
         assertEquals(1, fake.calls)
     }
+
+    @Test
+    fun shortDictationWithSplitPeriodOrStrayStillCallsProvider() {
+        val fake = Fake(listOf("Call Sarah.")) { Streamed.Done(it, 1, 2, null, 0, 0) }
+        val r = Cleaner({ "key" }, provider = fake).clean("Call. Sarah.", Styles.MESSAGING, emptyList(), config, 3000)
+        assertEquals("Call Sarah.", (r as Cleaner.Result.Cleaned).text)
+        assertEquals(1, fake.calls)
+    }
+
+    @Test
+    fun reorderedOutputFallsBack() {
+        val input = "Under the new policy, there is no fee. If you cancel within ten days exactly."
+        val inverted = "If you cancel within ten days exactly, there is no fee."
+        val fake = Fake(listOf(inverted)) { Streamed.Done(it, 1, 2, null, 0, 0) }
+        val r = Cleaner({ "key" }, provider = fake).clean(input, Styles.GENERAL, emptyList(), config, 3000)
+        assertEquals(Reason.REORDERED, (r as Cleaner.Result.Fallback).reason)
+    }
+
+    @Test
+    fun longerDictationsGetExtraDeadlineHeadroom() {
+        assertEquals(5_000L, Cleaner.effectiveDeadlineMs(5_000L, 20))
+        assertEquals(7_800L, Cleaner.effectiveDeadlineMs(5_000L, 100))
+        assertEquals(10_000L, Cleaner.effectiveDeadlineMs(5_000L, 300))
+    }
+
+    @Test
+    fun forceCleanupCallsProviderEvenOnShortPlainText() {
+        val fake = Fake(listOf("Heading home now. See you soon.")) { Streamed.Done(it, 1, 2, null, 0, 0) }
+        val r = Cleaner({ "key" }, provider = fake).clean(
+            "Heading home now see you soon.", Styles.MESSAGING, emptyList(), config, 5_000,
+            forceCleanup = true,
+        )
+        assertEquals("Heading home now. See you soon.", (r as Cleaner.Result.Cleaned).text)
+        assertEquals(1, fake.calls)
+    }
 }

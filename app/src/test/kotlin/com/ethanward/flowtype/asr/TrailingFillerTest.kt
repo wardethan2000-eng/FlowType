@@ -13,7 +13,7 @@ class TrailingFillerTest {
 
     @Test
     fun noiseRunningIntoTheTapIsDropped() {
-        for (filler in listOf("Mm-hmm.", "Yeah.", "yeah", "Mm.", "Hmm?", "Uh-huh.", "Mhm.", "Mm hmm.")) {
+        for (filler in listOf("Mm-hmm.", "Yeah.", "yeah", "Okay.", "OK.", "Mm.", "Hmm?", "Uh-huh.", "Mhm.", "Mm hmm.")) {
             val pieces = listOf(sentence, piece(3374, 3930, filler))
             assertEquals(filler, listOf(sentence), dropTrailingFiller(pieces, total = 3930 * ms))
         }
@@ -27,7 +27,7 @@ class TrailingFillerTest {
 
     @Test
     fun realWordsAreKept() {
-        for (text in listOf("Yeah, see you then.", "Yes.", "Okay.", "Thanks.")) {
+        for (text in listOf("Yeah, see you then.", "Yes.", "Okay, sure.", "Thanks.")) {
             val pieces = listOf(sentence, piece(3374, 3930, text))
             assertEquals(text, pieces, dropTrailingFiller(pieces, total = 3930 * ms))
         }
@@ -49,5 +49,17 @@ class TrailingFillerTest {
     fun onlyTheLastPieceIsLookedAt() {
         val pieces = listOf(piece(0, 800, "Yeah."), piece(1500, 3000, "That works for me."))
         assertEquals(pieces, dropTrailingFiller(pieces, total = 3000 * ms))
+    }
+
+    @Test
+    fun isolatedFillerInLongMiddlePauseIsDropped() {
+        val start = piece(0, 2000, "I want to make sure.")
+        val noise = piece(5000, 5400, "Okay.")
+        val end = piece(9000, 11000, "Everything fits cleanly.")
+        assertEquals(listOf(start, end), dropMiddleFillers(listOf(start, noise, end)))
+        assertEquals(listOf(start, end), dropMiddleFillers(listOf(start, piece(5000, 5400, "Yeah."), end)))
+        // Real words in the middle are kept.
+        val real = piece(5000, 6200, "Okay, let's check.")
+        assertEquals(listOf(start, real, end), dropMiddleFillers(listOf(start, real, end)))
     }
 }

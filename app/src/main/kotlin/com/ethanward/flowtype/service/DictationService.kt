@@ -29,6 +29,7 @@ import com.ethanward.flowtype.asr.AsrModels
 import com.ethanward.flowtype.asr.LiveChunker
 import com.ethanward.flowtype.asr.SpokenCommands
 import com.ethanward.flowtype.asr.joinPieces
+import com.ethanward.flowtype.asr.joinPiecesForCleanup
 import com.ethanward.flowtype.asr.dropGluedOkay
 import com.ethanward.flowtype.asr.ModelStore
 import com.ethanward.flowtype.asr.Transcriber
@@ -547,12 +548,19 @@ class DictationService : AccessibilityService() {
             val pass = DictionaryPass(dict, prefs.soundsLike)
             val live = chunker
             chunker = null
+            var cleanupInput = ""
+            var multiPiece = false
             val local = runCatching {
                 val (t, loadMs) = loadModel()
                 val started = SystemClock.elapsedRealtime()
                 // Live: only the unfinished tail is left to decode. Otherwise the whole thing.
                 val chunked = live?.let { c -> runCatching { c.finish() }.also { c.release() }.getOrNull() }
-                val heard = dropGluedOkay(chunked?.let { joinPieces(it.pieces, keepCase = dict.words.toSet()) } ?: t.decode(samples))
+                val keepCase = dict.words.toSet()
+                val heard = dropGluedOkay(chunked?.let { joinPieces(it.pieces, keepCase = keepCase) } ?: t.decode(samples))
+                val heardForCleanup = if (chunked != null && chunked.pieces.size > 1) {
+                    multiPiece = true
+                    dropGluedOkay(joinPiecesForCleanup(chunked.pieces, keepCase = keepCase))
+                } else null
                 if (chunked != null && live != null) {
                     // Diagnosis of live chunking: where each piece is and how much text it gave;
                     // whether the chunker got every captured sample. Numbers only.
@@ -567,6 +575,7 @@ class DictationService : AccessibilityService() {
                 }
                 val decodeMs = SystemClock.elapsedRealtime() - started
                 val result = pass.apply(SpokenCommands.apply(heard))
+                cleanupInput = heardForCleanup?.let { pass.apply(SpokenCommands.apply(it)).text } ?: result.text
                 Trace.event(
                     "dictation", "app" to field.packageName, "model" to t.model.id,
                     "audioMs" to samples.size / 16, "peak" to "%.4f".format(stats.peak),
@@ -603,7 +612,11 @@ class DictationService : AccessibilityService() {
                 val after = surrounding?.let {
                     it.text.subSequence(it.selectionEnd.coerceIn(0, it.text.length), it.text.length).toString()
                 }
-                val (text, outcome) = cleanup(local, style, pass, dict.words + dict.replacements.map { it.to }.filter { t -> t.any(Char::isUpperCase) }, before, after)
+                val (text, outcome) = cleanup(
+                    local, style, pass,
+                    dict.words + dict.replacements.map { it.to }.filter { t -> t.any(Char::isUpperCase) },
+                    before, after, cleanupInput, multiPiece,
+                )
                 main.post { finish(pass.expand(local), pass.expand(text), outcome, startedSession, field, stoppedAt) }
             }
         }
@@ -624,11 +637,13 @@ class DictationService : AccessibilityService() {
         words: List<String>,
         before: String?,
         after: String? = null,
+        input: String = local,
+        forceCleanup: Boolean = false,
     ): Pair<String, String> {
         val setup = CleanupSetup.current(this, prefs)
         val config = setup.config
         val result = Cleaner({ setup.keyToSend }, usage, setup.provider())
-            .clean(local, style, words, config, prefs.cleanupDeadlineMs, before, after)
+            .clean(input, style, words, config, prefs.cleanupDeadlineMs, before, after, forceCleanup)
         when (result) {
             is Cleaner.Result.Cleaned -> {
                 Trace.event(

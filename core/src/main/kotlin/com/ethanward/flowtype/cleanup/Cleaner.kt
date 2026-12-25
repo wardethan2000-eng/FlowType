@@ -21,7 +21,7 @@ class Cleaner(
     enum class Reason(val keyProblem: Boolean = false) {
         NO_KEY, SHORT, CLEAN, OFFLINE, DEADLINE,
         KEY_REJECTED(true), NO_CREDIT(true), RATE_LIMITED, MODEL_UNAVAILABLE(true), HTTP_ERROR,
-        TOO_LONG, TOO_SHORT, ASSISTANT, SNIPPETS, EMPTY, ERROR,
+        TOO_LONG, TOO_SHORT, REORDERED, ASSISTANT, SNIPPETS, EMPTY, ERROR,
     }
 
     sealed interface Result {
@@ -44,6 +44,7 @@ class Cleaner(
         deadlineMs: Long,
         beforeCursor: String? = null,
         afterCursor: String? = null,
+        forceCleanup: Boolean = false,
     ): Result {
         // "sounds good", "on my way": already right, and instant without the network.
         // Snippets are typed as saved: only the words around them count here.
@@ -51,11 +52,14 @@ class Cleaner(
         val contentWords = Guards.contentWords(spoken)
         val midSentence = contentWords.isNotEmpty() &&
             (ContextFit.endsMidSentence(beforeCursor) || ContextFit.continuesSentence(afterCursor))
-        if (!midSentence && contentWords.size <= SHORT_WORDS) return Result.Fallback(Reason.SHORT)
+        if (!forceCleanup && !midSentence && contentWords.size <= SHORT_WORDS && !AlreadyClean.needsCheck(spoken)) {
+            return Result.Fallback(Reason.SHORT)
+        }
         // Short and plain: the phone's text is already the answer, a second sooner.
-        if (!midSentence && AlreadyClean.check(spoken, style)) return Result.Fallback(Reason.CLEAN)
+        if (!forceCleanup && !midSentence && AlreadyClean.check(spoken, style)) return Result.Fallback(Reason.CLEAN)
         val key = key() ?: return Result.Fallback(Reason.NO_KEY)
-        return request(CleanupCall(key, config, input, dictionary, style, beforeCursor, afterCursor), deadlineMs)
+        val effectiveDeadline = effectiveDeadlineMs(deadlineMs, contentWords.size)
+        return request(CleanupCall(key, config, input, dictionary, style, beforeCursor, afterCursor), effectiveDeadline)
     }
 
     /** The Test key button: a tiny real cleanup with a generous deadline. */
@@ -99,6 +103,7 @@ class Cleaner(
         val reason = when (verdict) {
             Guards.Verdict.TOO_LONG -> Reason.TOO_LONG
             Guards.Verdict.TOO_SHORT -> Reason.TOO_SHORT
+            Guards.Verdict.REORDERED -> Reason.REORDERED
             Guards.Verdict.ASSISTANT -> Reason.ASSISTANT
             Guards.Verdict.SNIPPETS -> Reason.SNIPPETS
             else -> Reason.EMPTY
@@ -108,6 +113,12 @@ class Cleaner(
 
     companion object {
         const val SHORT_WORDS = 3
+
+        /** Longer rambling dictations need more streaming time than a single sentence. */
+        fun effectiveDeadlineMs(baseDeadlineMs: Long, wordCount: Int): Long {
+            val extra = maxOf(0, wordCount - 30) * 40L
+            return minOf(maxOf(baseDeadlineMs, 10_000L), baseDeadlineMs + extra)
+        }
 
         /**
          * Trims the answer, drops quotes it wrapped around the whole thing, and

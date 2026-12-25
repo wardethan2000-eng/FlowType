@@ -25,10 +25,18 @@ class JoinPiecesTest {
     }
 
     @Test
+    fun thinkingPauseMidSentenceLosesTheFullStop() {
+        assertEquals(
+            "So I was thinking we could meet on Tuesday at noon.",
+            joinPieces(pieces("So I was thinking.", "We could meet on Tuesday at noon.", gapMs = 1200)),
+        )
+    }
+
+    @Test
     fun longPauseKeepsTheSentences() {
         assertEquals(
             "That's done. Next, the invoice.",
-            joinPieces(pieces("That's done.", "Next, the invoice.", gapMs = 1200)),
+            joinPieces(pieces("That's done.", "Next, the invoice.", gapMs = 2000)),
         )
     }
 
@@ -75,11 +83,35 @@ class JoinPiecesTest {
     fun longPauseWithoutPeriodAddsFullStop() {
         assertEquals(
             "Where it snapped. Something snapped when I sat down.",
-            joinPieces(pieces("Where it snapped", "Something snapped when I sat down.", gapMs = 1200)),
+            joinPieces(pieces("Where it snapped", "Something snapped when I sat down.", gapMs = 2000)),
         )
         assertEquals(
             "Where it snapped and fell",
-            joinPieces(pieces("Where it snapped", "and fell", gapMs = 1200)),
+            joinPieces(pieces("Where it snapped", "and fell", gapMs = 2000)),
+        )
+    }
+
+    @Test
+    fun danglingEndAndContinuationStartMergeEvenAfterLongPause() {
+        assertEquals(
+            "I bought some of that paint for the porch.",
+            joinPieces(pieces("I bought some of that.", "Paint for the porch.", gapMs = 2500)),
+        )
+        assertEquals(
+            "Trying a new way of packing it.",
+            joinPieces(pieces("Trying a new way.", "Of packing it.", gapMs = 2500)),
+        )
+        assertEquals(
+            "Pull up to the side of the shop by the entrance.",
+            joinPieces(pieces("Pull up to the side of the shop.", "By the entrance.", gapMs = 2500)),
+        )
+        assertEquals(
+            "We are skipping dinner because everyone is sick.",
+            joinPieces(pieces("We are skipping dinner.", "Because everyone is sick.", gapMs = 2500)),
+        )
+        assertEquals(
+            "Check the puzzle a box",
+            joinPieces(pieces("Check the puzzle.", "A box", gapMs = 2500)),
         )
     }
 
@@ -91,7 +123,32 @@ class JoinPiecesTest {
         )
         assertEquals(
             "Well, the couch broke.",
-            joinPieces(pieces("Well,", "The couch broke.", gapMs = 1200)),
+            joinPieces(pieces("Well,", "The couch broke.", gapMs = 2000)),
+        )
+    }
+
+    @Test
+    fun cleanupJoinDropsPeriodsAcrossLongThinkingPauses() {
+        assertEquals(
+            "I was going to tell Sarah tomorrow morning about the paint.",
+            joinPiecesForCleanup(pieces("I was going to tell Sarah.", "Tomorrow morning about the paint.", gapMs = 8000)),
+        )
+        assertEquals(
+            "I want to make sure everything fits cleanly.",
+            joinPiecesForCleanup(pieces("I want to make sure.", "Everything fits cleanly.", gapMs = 10_000)),
+        )
+        // Questions and exclamations still stay intact.
+        assertEquals(
+            "Are you coming? We leave at six.",
+            joinPiecesForCleanup(pieces("Are you coming?", "We leave at six.", gapMs = 8000)),
+        )
+        // Dictionary words, "I", and acronyms keep their capitals.
+        assertEquals(
+            "Ask Bambu support about PETG when I call.",
+            joinPiecesForCleanup(
+                pieces("Ask.", "Bambu support about.", "PETG when.", "I call.", gapMs = 7000),
+                keepCase = setOf("Bambu"),
+            ),
         )
     }
 }

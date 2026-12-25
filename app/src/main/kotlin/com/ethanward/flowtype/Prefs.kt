@@ -77,11 +77,11 @@ class Prefs(context: Context) {
 
     /**
      * How long to wait for cleanup before typing the local text (PLAN §4.5).
-     * 3 s since 2026-10-01: at 1.8 s, 13 of 50 real dictations ran out and went
-     * in uncleaned, all of Messages' since the evening of 09-29.
+     * 5 s default so longer or slightly slower cleanups don't silently drop
+     * back to uncleaned text; normal dictations still finish in ~1 s.
      */
     var cleanupDeadlineMs: Long
-        get() = prefs.getLong("cleanup_deadline_ms", 3000)
+        get() = prefs.getLong("cleanup_deadline_ms", 5000)
         set(value) = prefs.edit().putLong("cleanup_deadline_ms", value).apply()
 
     /** The last key problem (a Cleaner.Reason name), shown on the home screen; null when fine. */

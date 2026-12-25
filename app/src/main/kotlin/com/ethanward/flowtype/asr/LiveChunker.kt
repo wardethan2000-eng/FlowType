@@ -73,7 +73,7 @@ class LiveChunker(vadModel: File, private val decode: (FloatArray) -> String) {
             pieces += Piece(tailSpeech ?: Span(cut, size), decode(audio.copyOfRange(cut, size)))
             cut = size
         }
-        val kept = dropTrailingFiller(pieces, size)
+        val kept = dropMiddleFillers(dropTrailingFiller(pieces, size))
         return Result(kept, (System.nanoTime() - started) / 1_000_000, whole, tailLoudness(), kept.size < pieces.size)
     }
 
